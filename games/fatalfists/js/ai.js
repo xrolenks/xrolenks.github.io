@@ -8,6 +8,8 @@ const AI_LEVELS = [
 ];
 // energy blast: this fighter's own motion, like a player has to do it (F/B = the key toward / away from the rival)
 function blastMotion(me, F, B, think) { return seqMotion(me.def.special.seq, F, B, think); }
+// a close-range special in the blast's slot (Rook's Quake Stomp): never thrown from far away, used up close instead
+const closeSpecial = me => !!(me.def.special.move && MOVES[me.def.special.move].close);
 // any special sequence, e.g. {dirs: ['down', 'fwd'], btn: 'punch'}: each direction held 3 frames, then the button
 function seqMotion(seq, F, B, think) {
   const key = d => d === 'fwd' ? F : d === 'back' ? B : d;
@@ -28,7 +30,7 @@ function aiPlan(me, foe, dist, F, B, L) {
   }
   if (FLOORED.has(foe.state) || foe.state === 'juggle' || foe.state === 'getup') return [{h: {[F]: dist > 120}, d: 10}, {d: 8}];
   if (dist > 300) {
-    if (me.cd <= 0 && r < L.spec) return blastMotion(me, F, B, think);
+    if (me.cd <= 0 && r < L.spec && !closeSpecial(me)) return blastMotion(me, F, B, think);
     return [{h: {[F]: true}, d: 20 + rnd(25)}];
   }
   if (dist > 110) {
@@ -49,7 +51,8 @@ function aiPlan(me, foe, dist, F, B, L) {
       if (G.level > 0 && Math.random() < 0.5) return [{h: {up: true, [F]: true}, d: 2}, {d: 22 + rnd(6)}, {p: 'punch', d: 12}, {p: 'punch', d: 9}, {p: 'punch', d: 30}];
       return [{h: {up: true, [F]: true}, d: 2}, {d: 18 + rnd(8)}, {p: 'kick', d: 30}];
     }
-    if (me.cd <= 0 && r < L.aggr * 0.35 + L.spec * 0.5) return blastMotion(me, F, B, think);
+    // (a close special like Quake Stomp only from just outside jab range, where its quake still reaches)
+    if (me.cd <= 0 && r < L.aggr * 0.35 + L.spec * 0.5 && (!closeSpecial(me) || dist < 150)) return blastMotion(me, F, B, think);
     // dash in and punch (double tap toward the rival)
     if (G.level > 0 && dist < 200 && r < 0.62) return [{p: F, d: 3}, {p: F, d: 7}, {p: 'punch', d: 22}, {d: think}];
     if (r < 0.8) return [{h: {[F]: true}, d: 15 + rnd(20)}];
@@ -60,21 +63,28 @@ function aiPlan(me, foe, dist, F, B, L) {
   const away = (me.def.extras || []).find(x => MOVES[x.move].close);
   if (away && G.level > 0 && dist < 100 && Math.random() < (G.level === 2 ? 0.3 : 0.18)) return seqMotion(away.seq, F, B, think);
   const crouching = foe.state === 'crouch' || foe.state === 'cblock';
-  // rival standing and blocking: a sweep (low) gets under their guard
-  if (foe.state === 'block' && r < L.aggr) return [{h: {down: true}, p: 'kick', d: 50}, {d: think}];
+  // rival standing and blocking: a sweep (low) gets under their guard (Rook: sometimes his Quake Stomp, also low)
+  if (foe.state === 'block' && r < L.aggr) {
+    if (closeSpecial(me) && G.level > 0 && Math.random() < 0.4) return blastMotion(me, F, B, think);
+    return [{h: {down: true}, p: 'kick', d: 50}, {d: think}];
+  }
+  // Rook up close: Quake Stomp now and then
+  if (closeSpecial(me) && r < L.aggr && Math.random() < L.spec * 0.8) return blastMotion(me, F, B, think);
   if (r < L.aggr) {
     const c = Math.random();
     // Normal / Hard: sometimes go for one of this fighter's combo strings
     const strs = STRINGS[me.def.id];
     // Normal / Hard: sometimes punch, punch, then cancel into an extra special (Kade: Fiery Rush)
-    const exs = me.def.extras || [], ex = exs[rnd(exs.length)];
+    // (not a command grab: it can't catch someone still in hitstun)
+    const exs = (me.def.extras || []).filter(x => !MOVES[x.move].throw), ex = exs[rnd(exs.length)];
     if (ex && G.level > 0 && Math.random() < (G.level === 2 ? 0.2 : 0.1)) {
       return [{p: 'punch', d: 8}, {p: 'punch', d: 3}].concat(seqMotion(ex.seq, F, B, think));
     }
     if (G.level > 0 && strs && Math.random() < (G.level === 2 ? 0.4 : 0.22)) {
       const s = strs[rnd(strs.length)];
       // 'fwdKick' = hold toward + kick; later presses come 12 frames apart (the slow forward kick needs time to land)
-      const gap = s.btns[0] === 'fwdKick' ? 14 : 8;
+      // (slower normals, Rook: presses spaced out to match, or the buffer runs out before the last hit connects)
+      const gap = s.btns[0] === 'fwdKick' ? 14 : 8 + (me.def.slowNormals || 0);
       return s.btns.map((b, i) => ({h: b === 'fwdKick' ? {[F]: true} : {}, p: b === 'fwdKick' ? 'kick' : b,
         d: i === s.btns.length - 1 ? 40 : gap})).concat([{d: think}]);
     }

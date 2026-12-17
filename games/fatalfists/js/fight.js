@@ -13,12 +13,15 @@ let NET = {role: null, rheld: {}, rpress: []};
 function makeFighter(def, side) {
   return {def, side, x: 0, y: GROUND, vx: 0, vy: 0, face: 1, hp: 100, trail: 100, state: 'idle', t: 0,
     move: null, moveHit: false, onGround: true, airAttacked: false, cd: 0, stun: 0, flash: 0,
-    combo: 0, comboShow: 0, walkPhase: 0, blockLow: false, buf: {}, held: {}, dirs: [], ai: {q: []}};
+    combo: 0, comboShow: 0, walkPhase: 0, blockLow: false, buf: {}, held: {}, dirs: [], ai: {q: []},
+    meter: 0};      // power meter, 0..METER_MAX (not reset by resetFighter, so it carries over between rounds)
 }
+// add n to a fighter's power meter (see METER_GAIN)
+function gainMeter(f, n) { f.meter = Math.min(METER_MAX, (f.meter || 0) + n); }
 function resetFighter(f) {
   Object.assign(f, {x: f.side ? 660 : 300, y: GROUND, vx: 0, vy: 0, face: f.side ? -1 : 1, hp: 100, trail: 100,
     state: 'idle', t: 0, move: null, moveHit: false, onGround: true, airAttacked: false, cd: 0, stun: 0, flash: 0,
-    combo: 0, comboShow: 0, buf: {}, held: {}, dirs: [], ai: {q: []}});
+    combo: 0, comboShow: 0, buf: {}, held: {}, dirs: [], ai: {q: []}, empowered: false, armor: 0, letGo: null});
 }
 
 function startMatch() {
@@ -69,20 +72,31 @@ const RELAUNCH_LOW = 36;
 const comboScale = n => Math.max(COMBO_MIN, 1 - COMBO_STEP * Math.max(0, n - COMBO_FULL));
 function setState(f, s) {
   if (s !== 'jump') f.flip = 0;      // an air attack or a hit ends the jump's flip (the rest of the jump is just the tuck)
+  if (s !== 'charging' && s !== 'attack') { f.empowered = false; f.armor = 0; }      // empowered Furnace Fist is over
   f.state = s; f.t = 0; if (s !== 'attack') f.move = null;
 }
 function keep(f, s) { if (f.state !== s) setState(f, s); }
 function want(f, b) { if (f.buf[b] > 0) { f.buf[b] = 0; return true; } return false; }
 function canThrow(f) { return f.onGround && (ACTIONABLE.has(f.state) || f.state === 'attack' || f.state === 'charging'); }
 
+// a normal attack: not a throw, blast, special (the blast slot's move or an extra) or charge move
+function normalMove(f, m) {
+  const M = MOVES[m];
+  return !M.throw && !M.projectile && m !== f.def.special.move && m !== f.def.backCharge &&
+    !(f.def.extras || []).some(x => x.move === m);
+}
 function startMove(f, m, chain = null) {
   const fromDash = f.state === 'dashf';
+  // only the charged swing itself keeps an empowered charge's blue fire, damage and armor
+  if (!(f.state === 'charging' && m === f.def.backCharge)) { f.empowered = false; f.armor = 0; }
   setState(f, 'attack');
   f.move = m; f.moveHit = false; f.pendSpecial = null;
   f.blockedExtra = 0;      // extra recovery frames if this move gets blocked (BLOCK_PUNISH)
   f.moveBlocked = false;   // this move was blocked (a special cancelled out of it gets a slower start, see control)
   f.hold = 0;              // frames the start of this move is held back (updateFighter doesn't count f.t meanwhile)
   f.hitN = 0; f.lastHitT = 0;      // multi-hit moves: hits so far, and when the last one was
+  f.spInputAt = null;      // set by doSpecial
+  if (f.def.slowNormals && normalMove(f, m)) f.hold = f.def.slowNormals;      // Rook: slower normals (same damage)
   practiceMove(f, m);      // practice mode: frame data card for this move
   f.chain = chain;      // buttons pressed so far in a combo string (only set for plain punch/kick and string moves)
   // a new move that isn't the next hit of a string: note whether it came out of a forward dash (mid-screen relaunch,
@@ -124,7 +138,7 @@ function pickSpecial(f, btn) {
   const opts = [];
   const s = f.def.special.seq;
   // (one of each on screen: a Ground Pulse travelling doesn't stop Vex casting Smite, and the other way round)
-  if (s && s.btn === btn && f.cd <= 0 && !G.projectiles.some(p => p.owner === f && p.s === f.def.special)) opts.push({move: 'special', t: seqStart(f, s.dirs)});
+  if (s && s.btn === btn && f.cd <= 0 && !G.projectiles.some(p => p.owner === f && p.s === f.def.special)) opts.push({move: f.def.special.move || 'special', t: seqStart(f, s.dirs)});      // (special.move: Juno's Smoke Step is a move, not a blast)
   for (const x of f.def.extras || []) {
     if (x.seq.btn !== btn) continue;
     if (MOVES[x.move].pulse && G.projectiles.some(p => p.owner === f && p.s.type === 'pulse')) continue;
@@ -136,14 +150,42 @@ function pickSpecial(f, btn) {
   const best = opts.filter(o => o.t >= 0 && (pt == null || pt >= o.t)).sort((a, b) => b.t - a.t)[0];
   return best ? best.move : null;
 }
-function doSpecial(f, m) {
+// when button b was really pressed (a buffered press can be handled a few frames later, e.g. after hit-freeze)
+const pressedAt = (f, b) => (f.pressAt && f.pressAt[b] != null) ? f.pressAt[b] : G.frame;
+function doSpecial(f, m, inputT = G.frame) {
   f.dirs = [];          // used up, so the same motion can't fire twice
   startMove(f, m);
+  f.spInputAt = inputT;      // when its button was pressed (for the punch + kick check in tryPowerSpecial)
   if (MOVES[m].fire) SFX.flame();
+}
+// ===== Empowered specials (Rick 2026-11-23) =====
+// The blast's motion with punch + kick together (THROW_TOGETHER frames apart at most), with a bar of meter = the
+// fighter's special.powered move instead (Kade: Ember Stream). It works by upgrading: the motion + the first button
+// starts the normal special (the blast, or an extra with the same motion, e.g. Fiery Rush on down, forward + kick),
+// and if the other button came with it, within the first THROW_TOGETHER frames it turns into the powered move.
+// Also works out of a special cancel (both buttons typed during the string).
+function sameMotionAsBlast(f, m) {
+  const s = f.def.special.seq;
+  return m === 'special' || m === f.def.special.move || (f.def.extras || []).some(x => x.move === m && s && x.seq.dirs.join() === s.dirs.join());
+}
+function tryPowerSpecial(f) {
+  const pm = f.def.special.powered;
+  if (!pm || f.state !== 'attack' || f.t > THROW_TOGETHER || f.moveHit || f.spInputAt == null) return false;
+  if (!sameMotionAsBlast(f, f.move) || (f.meter || 0) < EMPOWER_COST) return false;
+  const pair = f.throwInputAt;      // when punch + kick were last pressed together (noteThrowInput)
+  if (pair == null || pair === f.pairUsed || Math.abs(pair - f.spInputAt) > THROW_TOGETHER + 1) return false;
+  f.pairUsed = pair;
+  f.buf.punch = f.buf.kick = 0;
+  startMove(f, pm);
+  f.meter -= EMPOWER_COST;
+  f.note = 'EMPOWERED!'; f.noteShow = 60;
+  spark(f.x + f.face * 30, f.y - 110, '#6ad0ff', 14);
+  SFX.whoosh();      // (the fire itself roars when it comes out, SFX.stream)
+  return true;
 }
 function trySpecial(f, btn) {
   const m = pickSpecial(f, btn);
-  if (m) doSpecial(f, m);
+  if (m) doSpecial(f, m, pressedAt(f, btn));
   return !!m;
 }
 // A special cancelled out of a blocked hit comes out this many frames after the blocker is free again (jab startup 4,
@@ -178,7 +220,7 @@ function control(f, foe) {
       if (h.down) return startMove(f, 'uppercut');
       const fwd = f.face > 0 ? 'right' : 'left', back = f.face > 0 ? 'left' : 'right';
       if (h[fwd] && f.def.fwdPunch) return startMove(f, f.def.fwdPunch);      // toward + punch = forward punch
-      if (h[back] && f.def.backCharge) { setState(f, 'charging'); f.vx = 0; f.charge = 0; f.heat = 0; return; }      // back + hold punch = charge
+      if (h[back] && f.def.backCharge) { setState(f, 'charging'); f.vx = 0; f.charge = 0; f.heat = 0; f.letGo = null; return; }      // back + hold punch = charge
       return startMove(f, 'punch', ['punch']);
     }
     if (want(f, 'kick')) {
@@ -210,6 +252,14 @@ function control(f, foe) {
     const dir = (h.right ? 1 : 0) - (h.left ? 1 : 0);
     if (dir) { keep(f, 'walk'); f.vx = dir * f.def.speed * (dir === f.face ? 1 : 0.75); return; }
     keep(f, 'idle'); f.vx = 0;
+  } else if (tryPowerSpecial(f)) {
+    // (the special that just started had punch + kick together: now the empowered version, see tryPowerSpecial)
+  } else if (f.state === 'attack' && f.onGround && f.t <= SPECIAL_LATE && !f.moveHit &&
+             (f.move === 'uppercut' || f.move === 'sweep') && pickSpecial(f, f.move === 'uppercut' ? 'punch' : 'kick')) {
+    // button pressed a frame or few before the motion's last direction (e.g. down, punch, forward): the uppercut /
+    // sweep that came out turns into the special (Rick 2026-11-23: specials kept coming out as uppercuts / sweeps)
+    const b = f.move === 'uppercut' ? 'punch' : 'kick';
+    doSpecial(f, pickSpecial(f, b), pressedAt(f, b));
   } else if (f.state === 'attack' && f.onGround && f.t <= THROW_TOGETHER && !f.moveHit &&
              ((f.move === 'punch' && f.buf.kick > 0) || (f.move === 'kick' && f.buf.punch > 0))) {
     // the other button came a frame or two after the first: still counts as pressed together, so turn it into a throw
@@ -224,14 +274,14 @@ function control(f, foe) {
     for (const b of (f.buf.kick || 0) > (f.buf.punch || 0) ? ['kick', 'punch'] : ['punch', 'kick']) {
       if (!(f.buf[b] > 0)) continue;
       const m = pickSpecial(f, b);
-      if (m) { f.buf[b] = 0; f.dirs = []; f.pendSpecial = {move: m, t: G.frame}; }
+      if (m) { f.buf[b] = 0; f.dirs = []; f.pendSpecial = {move: m, t: G.frame, at: pressedAt(f, b)}; }
     }
     if (!f.moveHit) return;
     const ps = f.pendSpecial;
     // (a blocked finisher / special can't cancel its way out of being punished)
     if (ps && G.frame - ps.t <= SPECIAL_BUFFER && !f.blockedExtra) {
       const blocked = f.moveBlocked;
-      doSpecial(f, ps.move);
+      doSpecial(f, ps.move, ps.at);
       // Cancelled out of a BLOCKED hit (Rick 2026-11-22): the special starts slower, so it lands only after the
       // blocker's blockstun ends + SPECIAL_GAP frames. A jab (startup 4) pressed as soon as they're free hits first,
       // so a string -> special on a blocking rival can be punished. On hit, specials still combo as before.
@@ -267,15 +317,46 @@ function control(f, foe) {
 // stays held. Let go before CHARGE_TAP frames = it was just a tap: a normal jab. Otherwise the charged move swings,
 // with f.charge 0..1 (how long it was held, up to CHARGE_MAX frames, where it swings by itself).
 const CHARGE_TAP = 6, CHARGE_MAX = 60;
+// Empowered Furnace Fist (Rick 2026-11-23): while charging, let go of punch and press it again within EMPOWER_GAP
+// frames (a double tap) = spend EMPOWER_COST meter (1 bar): blue fire, more damage (M.dmgPower) and armor = absorbs one
+// hit during the charge, startup and active frames (the damage is still taken, but the move carries on; throws still
+// grab). With a bar to spend and not empowered yet, letting go waits EMPOWER_GAP frames for that 2nd press before it
+// swings (the charge counts up to the let-go). Without meter, or once empowered, letting go swings at once as before.
+const EMPOWER_GAP = 6, EMPOWER_COST = METER_BAR;
+const canEmpower = f => !f.empowered && (f.meter || 0) >= EMPOWER_COST;
+function hasArmor(f) {
+  if (!(f.armor > 0)) return false;
+  if (f.state === 'charging') return true;
+  const M = f.state === 'attack' && f.move === f.def.backCharge && MOVES[f.move];
+  return !!M && f.t < M.startup + M.active;
+}
+function empower(f) {
+  f.meter -= EMPOWER_COST; f.empowered = true; f.armor = 1;
+  f.note = 'EMPOWERED!'; f.noteShow = 60;
+  spark(f.x - f.face * 20, f.y - 80, '#6ad0ff', 14);
+  SFX.flame();
+}
 function updateCharge(f) {
   f.vx = 0;
   const t = f.t;
   f.heat = clampF(t / CHARGE_MAX);      // fists glow hotter the longer it's held (drawn in draw.js)
-  if (f.def.throwFx && t % 4 === 0 && t > CHARGE_TAP) flames(f.x - f.face * 26, f.y - 96, -f.face);      // sparks off the fists
-  if (f.held.punch && t < CHARGE_MAX) return;
+  if (f.def.throwFx && t % 4 === 0 && t > CHARGE_TAP) flames(f.x - f.face * 26, f.y - 96, -f.face, f.empowered);      // sparks off the fists
+  if (f.held.punch && f.letGo != null) { f.letGo = null; if (canEmpower(f)) empower(f); }      // let go and pressed again: double tap
+  if (f.empowered) {
+    // once empowered, BACK holds the charge, not punch (Rick 2026-11-23: empowering mustn't end the charge): it keeps
+    // charging while back is held and swings when back is let go (or when it's full)
+    if (f.held[f.face > 0 ? 'left' : 'right'] && t < CHARGE_MAX) return;
+  } else if (f.held.punch) {
+    if (t < CHARGE_MAX) return;
+  } else if (t >= CHARGE_TAP && t < CHARGE_MAX && canEmpower(f)) {
+    if (f.letGo == null) f.letGo = t;
+    if (t - f.letGo < EMPOWER_GAP) return;      // wait a moment for a 2nd press
+  }
   if (t < CHARGE_TAP) return startMove(f, 'punch', ['punch']);
   const m = f.def.backCharge;
-  f.charge = clampF((t - CHARGE_TAP) / (CHARGE_MAX - CHARGE_TAP));      // (set before startMove, which logs it in practice)
+  const heldFor = f.letGo != null ? f.letGo : t;
+  f.letGo = null;
+  f.charge = clampF((heldFor - CHARGE_TAP) / (CHARGE_MAX - CHARGE_TAP));      // (set before startMove, which logs it in practice)
   startMove(f, m);
   f.heat = Math.max(0.3, f.charge);
   if (MOVES[m].heat) SFX.flame();
@@ -305,12 +386,21 @@ function noteThrowInput(f, b) {
   if (other != null && G.frame - other <= THROW_TOGETHER) f.throwInputAt = G.frame;
 }
 const techInput = (att, def) => def.throwInputAt != null && def.throwInputAt >= att.throwStart - THROW_TOGETHER;
+// The throw animation style: a command grab's own (MOVES[].grabStyle, set on the grab; Rook's 'suplex') or the
+// fighter's normal throw style (FIGHTERS[].throwStyle)
+const throwStyleOf = f => f.grabStyle || f.def.throwStyle;
+const SUPLEX_END = 56;      // the suplex ends later than a normal throw (THROW.end): Rook gets up off the floor
+const throwEndOf = f => f.grabStyle === 'suplex' ? SUPLEX_END : THROW.end;
 function grab(att, def) {
-  if (techInput(att, def)) return techThrow(att, def);
+  const CM = MOVES[att.move];
+  att.cmdGrab = !!(CM && CM.cmdGrab);      // command grab (Rook's suplex): can't be broken
+  att.grabStyle = (CM && CM.grabStyle) || 0;
+  if (att.cmdGrab) { att.throwDir = -1; att.throwStart = G.frame; att.throwDmg = CM.dmg; } else att.throwDmg = 0;
+  if (!att.cmdGrab && techInput(att, def)) return techThrow(att, def);
   setState(att, 'throwing'); att.vx = 0;
-  // how far out the rival was grabbed, past where the grip starts (toss: 48 px in front / back toss 60; heave: their
-  // waist at 46): throwGrip pulls them in from there, so a long-reach grab doesn't make them jump closer
-  const style = att.def.throwStyle, start = style === 'heave' ? 46 : att.throwDir > 0 ? 48 : 60;
+  // how far out the rival was grabbed, past where the grip starts (toss: 48 px in front / back toss 60; heave and
+  // suplex: their waist at 46): throwGrip pulls them in from there, so a long-reach grab doesn't make them jump closer
+  const style = throwStyleOf(att), start = style === 'heave' || style === 'suplex' ? 46 : att.throwDir > 0 ? 48 : 60;
   att.throwPull = style === 'slam' ? 0 : Math.max(0, Math.abs(def.x - att.x) - start);
   setState(def, 'held'); def.vx = 0; def.vy = 0; def.onGround = true;
   def.throwDir = att.throwDir;
@@ -338,6 +428,16 @@ function throwGrip(style, dir, t, reach = 0) {
   const c01 = k => Math.max(0, Math.min(1, k));
   const lift = ease(c01(t / THROW.lift));
   const pull = reach * (1 - ease(c01(t / 10)));
+  if (style === 'suplex') {
+    // Rook's Avalanche Suplex, done like a real one (Rick 2026-11-23): he gets low and wraps his arms round their
+    // waist (t 0-5), pops them up off their feet against his chest (t 5-10), then dives backward to the floor: the
+    // grip swings over and down behind him round his hips (centre 14,-50), the radius growing 52 -> 73 as he falls,
+    // speeding up into the floor, so they land on their upper back / head behind him
+    const low = ease(c01(t / 5)), lift = ease(c01((t - 5) / 5)), s = c01((t - 10) / (THROW.release - 10));
+    if (s <= 0) { const x0 = 46 + pull, gx = x0 + (34 - x0) * low - 6 * lift; return [gx, -72 + 4 * low - 28 * lift]; }
+    const k = Math.pow(s, 1.5), a = 1.3 + 1.49 * k, r = 52 + 21 * k;
+    return [14 + r * Math.cos(a), -50 - r * Math.sin(a)];
+  }
   if (style === 'heave') {      // hands round the waist: hoist onto the shoulder, then heave off it
     const up = ease(c01((t - 4) / 12)), h = ease(c01((t - 16) / (THROW.release - 16)));
     const gx = 46 + pull, x = gx + (16 - gx) * up, y = -72 - 60 * up;      // waist height -> on top of the front shoulder
@@ -367,9 +467,10 @@ function throwGrip(style, dir, t, reach = 0) {
 }
 // Put the held rival so the middle of their body (their spin point, 8 px in front and 100 up) sits in the grip
 function carry(att, def, t) {
-  const [gx, gy] = throwGrip(att.def.throwStyle, att.throwDir, t, att.throwPull || 0);
-  if (att.def.throwStyle === 'heave') {      // the grip is their waist (hip, 28 px below the spin point), not their middle
-    const a = heldRot('heave', att.throwDir, t), c = Math.cos(a), s = Math.sin(a);
+  const style = throwStyleOf(att);
+  const [gx, gy] = throwGrip(style, att.throwDir, t, att.throwPull || 0);
+  if (style === 'heave' || style === 'suplex') {      // the grip is their waist (hip, 28 px below the spin point), not their middle
+    const a = heldRot(style, att.throwDir, t), c = Math.cos(a), s = Math.sin(a);
     const vx = -8 * c - 28 * s, vy = -8 * s + 28 * c;      // spin point -> hip, turned with them (they face the other way)
     def.x = att.x + att.face * (gx + vx + 8);
     def.y = GROUND + gy - vy + 100;
@@ -383,6 +484,7 @@ function carry(att, def, t) {
 // legs first, back = carried on over and flipped round as they go down behind.
 function heldRot(style, dir, t) {
   const c01 = k => Math.max(0, Math.min(1, k)), R = THROW.release;
+  if (style === 'suplex') return SUPLEX_TURN * Math.pow(c01((t - 10) / (R - 10)), 1.5);      // tipped over backward, head first
   if (style === 'heave') {
     const up = ease(c01((t - 4) / 12)), h = ease(c01((t - 16) / (R - 16)));
     return Math.PI / 2 * up + (dir > 0 ? -2 * h : Math.PI * 1.5 * h);
@@ -396,12 +498,24 @@ function heldRot(style, dir, t) {
 // how fast a slammed rival skids away along the floor (Rick 2026-11-22: "too short"; was fwd 4 / back 16, which
 // ended ~100 px ahead / ~120 px behind; now ~180 / ~220). They slow to a stop (x0.8 a frame), so skid ≈ speed x 5.
 let SLAM_SKID = {fwd: 20, back: 36};
+// how far a suplexed rival is turned when they hit the floor (radians; about upside down, head first)
+let SUPLEX_TURN = Math.PI + 0.25;
 function releaseThrow(att, def) {
   const dir = att.face * att.throwDir;      // the way they go, on screen
-  const dmg = Math.round(MOVES.throw.dmg * att.def.power);
+  const dmg = Math.round((att.throwDmg || MOVES.throw.dmg) * att.def.power);
   def.hp = lowerHp(def, dmg); def.flash = 6;
+  gainMeter(att, METER_GAIN.hit); gainMeter(def, METER_GAIN.hurt);
   att.combo = 1;
   practiceContact(att, 'throw', dmg);
+  if (throwStyleOf(att) === 'suplex') {      // driven into the floor behind Rook: down at once, huge shake and dust
+    setState(def, def.hp <= 0 ? 'ko' : 'down');
+    def.onGround = true; def.y = GROUND; def.vy = 0; def.vx = dir * 4;
+    G.hitstop = 12; G.shake = Math.max(G.shake, 18);
+    SFX.hit(true); SFX.thud();
+    dust(def.x, 22);
+    spark(def.x, GROUND - 20, '#fff2b0', 16);
+    return;
+  }
   if (att.def.throwStyle === 'slam') {      // straight into the floor: lying down at once, big shake and dust
     setState(def, def.hp <= 0 ? 'ko' : 'down');
     // the slam skids them on: forward 4; backward 16 (Rick 2026-11-21: reverse throw goes further, ~130 px behind)
@@ -423,18 +537,19 @@ function releaseThrow(att, def) {
 function updateThrow(f) {
   const def = G.fighters[1 - f.side];
   f.vx = 0;
-  if (def.state === 'held' && f.t <= TECH_LATE && techInput(f, def)) return techThrow(f, def);
+  if (def.state === 'held' && !f.cmdGrab && f.t <= TECH_LATE && techInput(f, def)) return techThrow(f, def);
   if (def.state === 'held') {
     carry(f, def, f.t);
     if (f.def.throwFx && f.t % 3 === 0 && f.t < THROW.release) flames(def.x - f.face * 6, def.y - 96, -f.face);      // embers off the glowing hands
     if (f.t >= THROW.release) releaseThrow(f, def);
   }
-  if (f.t >= THROW.end) setState(f, 'idle');
+  if (f.t >= throwEndOf(f)) setState(f, 'idle');
 }
 // Moves that can be cancelled into a special: every ground normal and string move, but not specials themselves or throws
 function canCancel(m) {
   const M = MOVES[m];
-  return !M.air && !M.throw && !M.projectile && !FIGHTERS.some(d => (d.extras || []).some(x => x.move === m));
+  return !M.air && !M.throw && !M.projectile && !M.stream &&
+    !FIGHTERS.some(d => d.special.move === m || (d.extras || []).some(x => x.move === m));      // (special.move: Quake Stomp, Smoke Step)
 }
 // Which move comes next if this fighter presses button b now? (null = b doesn't continue any of their strings)
 function nextInString(f, b) {
@@ -472,6 +587,18 @@ function updateFighter(f) {
     if (M.pulse && f.t === M.startup) spawnPulse(f);      // Vex's Ground Pulse: the fist hits the floor
     if (M.trap && f.t === M.startup) spawnTrap(f);        // Vex's Static Orb is left floating
     if (M.fistFire && f.t === 2) SFX.flame();      // Flaming Flurry: fists catch fire
+    if (M.teleport) updateTeleport(f, M);      // Juno's Smoke Step
+    if (M.stomp && f.t === M.startup) {      // Rook's Quake Stomp: the foot hits the floor
+      G.shake = Math.max(G.shake, 16);
+      SFX.thud(); SFX.quake();
+      dust(f.x + f.face * 40, 12); dust(f.x + f.face * 110, 10); dust(f.x - f.face * 20, 6);
+      rocks(Math.min(f.x - f.face * 30, f.x + f.face * 150), Math.max(f.x - f.face * 30, f.x + f.face * 150), 14);
+    }
+    // Ember Stream: roars and throws embers along the flame while it pours out
+    if (M.stream && f.t >= M.startup && f.t < M.startup + M.active) {
+      if (f.t === M.startup) SFX.stream();      // one long fire roar (sound.js), not repeated arcade blasts
+      if (f.t % 2 === 0) flames(f.x + f.face * (90 + Math.random() * 800), f.y - 118, f.face, true);
+    }
     if (M.bolts && f.t === M.startup) { SFX.zapUp(); spark(f.x, f.y - 190, f.def.special.color, 8); }      // Sky Bolt fires
     if (M.shock && f.t === M.startup) { SFX.crackle(); SFX.whoosh(); spark(f.x + f.face * 70, f.y - 110, f.def.special.color, 8); }      // Shockwave bursts
     if (M.spin && (f.t === 3 || f.t === M.startup)) dust(f.x + f.face * 30, 6);      // spinning sweep kicks up dust
@@ -490,7 +617,8 @@ function updateFighter(f) {
         flames(f.x + f.face * 70 * sx, f.y - (M.fireY || 96), f.face);
       }
       if (M.spinN && f.t >= M.startup && (f.t - M.startup) % Math.round(M.active / M.spinN) === 0 && f.t < M.startup + M.active) SFX.whoosh();
-    } else if (f.onGround) f.vx = M.lunge && f.t < M.startup ? f.face * M.lunge : 0;
+    // (lungeCharge: a charged move steps further the longer it was charged, Furnace Fist, Rick 2026-11-23)
+    } else if (f.onGround) f.vx = M.lunge && f.t < M.startup ? f.face * (M.lunge + (M.lungeCharge || 0) * (f.charge || 0)) : 0;
     if (f.t >= M.startup + M.active + M.recovery + (f.blockedExtra || 0)) setState(f, f.onGround ? 'idle' : 'jump');
   }
   if (f.state === 'blockstun' && f.held.block) f.blockLow = !!f.held.down;      // you can switch high/low guard while blocking
@@ -541,8 +669,27 @@ function isLow(f) {
 // sliding past someone (MOVES[].through, e.g. Cinder Slide): no pushing apart until the slide is over
 const sliding = f => f.state === 'attack' && MOVES[f.move].through && f.t < MOVES[f.move].startup + MOVES[f.move].active;
 // full = ignore crouching (mid and low ground attacks always reach a crouching fighter)
+// ===== Juno's Smoke Step (teleport, Rick 2026-11-23) =====
+// She throws a smoke bomb down at her feet (Rick 2026-11-23): it leaves her hand at BOMB_THROW and bursts on the floor
+// at BOMB_POP in colourful smoke; she fades out by TELE_GONE and can't be hit until she's back. (The bomb's flight is
+// drawn from her move clock, drawSmokeBomb in draw.js, so it needs nothing online.)
+// Frame startup: she reappears TELE_BEHIND px past the rival (on their other side, kept inside the walls), facing them,
+// in a second burst. If the rival is right against a wall there's no room behind, so she lands as far as she can.
+const BOMB_THROW = 3, BOMB_POP = 7, TELE_GONE = 11, TELE_BEHIND = 72, TELE_WAIT = 50;
+const teleGone = f => f.state === 'attack' && MOVES[f.move].teleport && f.t >= TELE_GONE && f.t < MOVES[f.move].startup;
+function updateTeleport(f, M) {
+  if (f.t === BOMB_THROW) SFX.whoosh();
+  if (f.t === BOMB_POP) { smoke(f.x + f.face * 22, f.y - 60, 18); SFX.poof(); }
+  if (f.t !== M.startup) return;
+  const foe = G.fighters[1 - f.side], side = foe.x >= f.x ? 1 : -1;
+  f.x = Math.max(40, Math.min(W - 40, foe.x + side * TELE_BEHIND));
+  f.face = foe.x >= f.x ? 1 : -1;
+  f.vx = 0; f.dirs = [];
+  f.cd = TELE_WAIT;      // (same recharge rule as a blast, so it can't be chained back to back)
+  smoke(f.x, f.y - 80, 16); SFX.poof();
+}
 function hurtbox(f, full) {
-  if (FLOORED.has(f.state) || f.state === 'getup' || f.state === 'held') return null;
+  if (FLOORED.has(f.state) || f.state === 'getup' || f.state === 'held' || teleGone(f)) return null;
   const h = isLow(f) && !full ? 96 : 150;
   const box = {x: f.x - 24, y: f.y - h, w: 48, h};
   // pokes (M.poke): the stretched-out arm / leg can be hit from when it comes out until it's pulled back in
@@ -602,7 +749,9 @@ function checkHit(att, def) {
     else M = Object.assign({}, M, {from: att.move});
   }
   // charged moves: more damage and knockback the longer it was charged
-  if (M.dmgCharge) M = Object.assign({}, M, {dmg: M.dmg + M.dmgCharge * (att.charge || 0), kb: M.kb + M.kbCharge * (att.charge || 0), from: att.move});
+  // (empowered: + M.dmgPower on top, Rick 2026-11-23)
+  if (M.dmgCharge) M = Object.assign({}, M, {dmg: M.dmg + M.dmgCharge * (att.charge || 0) + (att.empowered ? M.dmgPower || 0 : 0),
+    kb: M.kb + M.kbCharge * (att.charge || 0), from: att.move});
   const sx = att.face > 0 ? Math.max(r.x, hb.x) : Math.min(r.x + r.w, hb.x + hb.w);
   const sy = Math.max(r.y, hb.y) + Math.min(r.h, 20) / 2;
   applyHit(att, def, M, att.face, sx, sy);
@@ -611,10 +760,26 @@ function checkHit(att, def) {
 function applyHit(att, def, M, dir, sx, sy) {
   const pw = att.def.power;
   if (M.throw) return grab(att, def);      // the damage comes when they're tossed (releaseThrow)
+  if (hasArmor(def)) {
+    // empowered Furnace Fist's armor (Rick 2026-11-23): takes the damage but isn't knocked out of the move. One hit only.
+    def.armor = 0;
+    const d = Math.max(1, Math.round(M.dmg * pw));
+    def.hp = lowerHp(def, d);
+    gainMeter(att, METER_GAIN.hit); gainMeter(def, METER_GAIN.hurt);
+    att.combo = 1;
+    practiceContact(att, 'hit', d, M);
+    def.flash = 6; def.note = 'ARMOR!'; def.noteShow = 60;
+    G.hitstop = 7; G.shake = Math.max(G.shake, 6);
+    SFX.hit(true);
+    spark(sx, sy, '#6ad0ff', 12);
+    if (def.hp <= 0) { setState(def, 'ko'); def.onGround = false; def.vy = -9; def.vx = dir * 5; }
+    return;
+  }
   if (blocks(def, M)) {
     const punishable = att.state === 'attack' && (MOVES[att.move] === M || M.from === att.move) && BLOCK_PUNISH[att.move];
     const chip = Math.max(1, Math.round(M.dmg * pw * 0.15));
     def.hp = lowerHp(def, chip);
+    gainMeter(att, METER_GAIN.blocked); gainMeter(def, METER_GAIN.block);
     practiceContact(att, 'block', chip, M);
     def.blockLow = blockingLow(def);
     setState(def, 'blockstun');
@@ -644,6 +809,7 @@ function applyHit(att, def, M, dir, sx, sy) {
   const d = Math.max(1, Math.round(M.dmg * pw * comboScale(att.combo)));
   if (att.combo >= 2) att.comboShow = 80;
   def.hp = lowerHp(def, d);
+  gainMeter(att, METER_GAIN.hit); gainMeter(def, METER_GAIN.hurt);
   practiceContact(att, 'hit', d, M);
   def.flash = 6;
   if (def.hp <= 0) {

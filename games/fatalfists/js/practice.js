@@ -6,7 +6,8 @@
 // was blocked), or Knockdown / Throw / Missed. Dummy settings (Rick 2026-11-21): on-screen buttons in the top right
 // (#dummyPanel, only while playing practice): stance standing / crouching, blocking off / on.
 const DUMMY_REFILL = 50;      // frames left alone before the dummy's health refills
-const PRAC = {stance: 'stand', block: false, hits: 0, dmg: 0, blocked: false, fd: null, idleT: 0};
+// meterFull (Rick 2026-11-23): "Power: Full" on the dummy panel keeps both power meters full
+const PRAC = {stance: 'stand', block: false, meterFull: false, hits: 0, dmg: 0, blocked: false, fd: null, idleT: 0};
 // (the tutorial, tutorial.js, works like practice: dummy, no clock, no K.O.)
 const isPractice = () => G.mode === 'practice' || G.mode === 'tutorial';
 
@@ -32,11 +33,13 @@ const blockVal = v => v === 'auto' ? 'auto' : v === '1';
 function updateDummyPanel() {
   document.querySelectorAll('#dummyPanel [data-stance]').forEach(b => b.classList.toggle('cur', b.dataset.stance === PRAC.stance));
   document.querySelectorAll('#dummyPanel [data-block]').forEach(b => b.classList.toggle('cur', blockVal(b.dataset.block) === PRAC.block));
+  document.querySelectorAll('#dummyPanel [data-meter]').forEach(b => b.classList.toggle('cur', (b.dataset.meter === '1') === PRAC.meterFull));
 }
-document.querySelectorAll('#dummyPanel [data-stance], #dummyPanel [data-block]').forEach(b => {
+document.querySelectorAll('#dummyPanel [data-stance], #dummyPanel [data-block], #dummyPanel [data-meter]').forEach(b => {
   b.addEventListener('click', () => {
     if (b.dataset.stance) PRAC.stance = b.dataset.stance;
     if (b.dataset.block) PRAC.block = blockVal(b.dataset.block);
+    if (b.dataset.meter) PRAC.meterFull = b.dataset.meter === '1';
     updateDummyPanel();
     SFX_RAW.select();
     b.blur();      // so game keys aren't caught by the button
@@ -56,7 +59,8 @@ function practiceMove(f, m) {
   const M = MOVES[m];
   let name = MOVE_NAMES[m] || (m === 'special' ? f.def.special.name : m === 'punch' ? 'Jab' : m === 'kick' ? 'Front kick' : m);
   name = name.replace(/ \(.*\)$/, '');      // drop "(knocks down)" etc.
-  PRAC.fd = {name, startup: M.startup, active: M.active, recovery: M.recovery, contact: null, hitT: null,
+  if (f.empowered && m === f.def.backCharge) name = 'Empowered ' + name;
+  PRAC.fd = {name, startup: M.startup + (f.hold || 0), active: M.active, recovery: M.recovery, contact: null, hitT: null,
     adv: null, aFree: null, bFree: null, charge: m === f.def.backCharge ? f.charge : null};
 }
 // it touched the dummy: kind = 'hit', 'block' or 'throw'; d = damage done; M = the move (if known)
@@ -79,6 +83,7 @@ function practiceTick() {
   const free = f => f.onGround && ACTIONABLE.has(f.state);
   PRAC.idleT = free(dummy) && dummy.hp < 100 ? PRAC.idleT + 1 : 0;
   if (PRAC.idleT >= DUMMY_REFILL) { dummy.hp = dummy.trail = 100; PRAC.idleT = 0; }
+  if (PRAC.meterFull && G.mode === 'practice') me.meter = dummy.meter = METER_MAX;
   const fd = PRAC.fd;
   if (!fd || fd.adv !== null) return;
   if (!fd.contact) {      // never touched the dummy and the move is over: a miss
@@ -107,7 +112,7 @@ function drawPracticeHUD(c) {
   c.font = 'italic 900 30px system-ui, sans-serif'; c.fillStyle = '#fff'; c.fillText(String(Math.round(PRAC.dmg)), 246, 118);
   // bottom right: frame data of the last move
   const fd = PRAC.fd;
-  const x = W - 24, w = 300, y = H - 112;
+  const x = W - 24, w = 300, y = H - 150;      // (raised 2026-11-23 to make room for the power meter below)
   c.fillStyle = 'rgba(0,0,0,.6)'; c.fillRect(x - w, y, w + 12, 100);
   c.textAlign = 'right';
   c.font = '800 13px system-ui, sans-serif'; c.fillStyle = '#ffcf5a';

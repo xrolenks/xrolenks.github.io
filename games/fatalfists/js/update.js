@@ -96,18 +96,40 @@ function dust(x, n) {
   }
 }
 // flames streaming back from a burning foot (Fiery Rush); dir = way the fighter faces
-function flames(x, y, dir) {
-  netEvent(['flames', x, y, dir]);
+function flames(x, y, dir, blue) {      // (blue: empowered Furnace Fist)
+  netEvent(['flames', x, y, dir, blue ? 1 : 0]);
   for (let i = 0; i < 2; i++) {
     G.parts.push({x: x + (Math.random() - 0.5) * 10, y: y - 6 + (Math.random() - 0.5) * 10,
       vx: -dir * (1 + Math.random() * 2), vy: -1 - Math.random() * 1.6, life: 10 + rnd(8), max: 18,
-      color: ['#ffd25a', '#ff6a1a'][i], size: 3 + Math.random() * 3, kind: 'dot'});
+      color: blue ? ['#c8f0ff', '#3a8cff'][i] : ['#ffd25a', '#ff6a1a'][i], size: 3 + Math.random() * 3, kind: 'dot'});
+  }
+}
+// a burst of colourful smoke (Juno's Smoke Step): soft puffs in her colours that drift out and up, swelling as they fade
+const SMOKE_COLORS = ['#ff6fa8', '#7ff4ff', '#b48cff', '#ffd85a', '#1fb5a3'];
+function smoke(x, y, n) {
+  netEvent(['smoke', x, y, n]);
+  for (let i = 0; i < n; i++) {
+    const ang = Math.random() * Math.PI * 2, sp = 1 + Math.random() * 3;
+    G.parts.push({x: x + Math.cos(ang) * 14, y: y + Math.sin(ang) * 30, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp * 0.6 - 1,
+      life: 26 + rnd(14), max: 40, color: SMOKE_COLORS[i % SMOKE_COLORS.length], size: 16 + Math.random() * 14, kind: 'puff'});
+  }
+}
+// chunks of floor thrown up by Rook's Quake Stomp: small stones that fly up and fall back down (x0..x1 = where)
+function rocks(x0, x1, n) {
+  netEvent(['rocks', x0, x1, n]);
+  for (let i = 0; i < n; i++) {
+    G.parts.push({x: x0 + Math.random() * (x1 - x0), y: GROUND - 4, vx: (Math.random() - 0.5) * 3, vy: -4 - Math.random() * 6,
+      life: 26 + rnd(10), max: 36, color: ['#6b5a48', '#8a7660', '#4a3e33'][i % 3], size: 3 + Math.random() * 4,
+      spin: Math.random() * 6, kind: 'rock'});
   }
 }
 function updateParts() {
   for (const p of G.parts) {
     p.life--;
-    if (p.kind !== 'ring') { p.x += p.vx; p.y += p.vy; p.vx *= 0.9; p.vy = p.vy * 0.9 + (p.kind === 'line' ? 0.2 : 0); }
+    if (p.kind === 'rock') {      // falls under gravity and stops on the floor
+      p.x += p.vx; p.vy += 0.55; p.y = Math.min(GROUND - 2, p.y + p.vy); p.spin += p.vx * 0.2;
+      if (p.y >= GROUND - 2) { p.vx *= 0.7; p.vy = 0; }
+    } else if (p.kind !== 'ring') { p.x += p.vx; p.y += p.vy; p.vx *= 0.9; p.vy = p.vy * 0.9 + (p.kind === 'line' ? 0.2 : 0); }
   }
   G.parts = G.parts.filter(p => p.life > 0);
 }

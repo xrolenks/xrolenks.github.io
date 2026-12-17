@@ -41,12 +41,14 @@ function togglePause() {
 const roster = $('roster');
 // speed / power bars on the fighter cards: hidden for now (Rick 2026-11-22); set true to bring them back
 const SHOW_STATS = false;
+// the title + description lines under each fighter's name (hidden, Rick 2026-11-25); true brings them back
+const SHOW_DESC = false;
 function buildSelect() {
   roster.innerHTML = '';
   FIGHTERS.forEach((d, i) => {
     const b = document.createElement('button');
     b.className = 'fcard'; b.style.setProperty('--c', d.shirt);
-    b.innerHTML = '<canvas width="220" height="280"></canvas><b>' + d.name + '</b><small>' + d.title + '<br>' + d.desc + '</small>' +
+    b.innerHTML = '<canvas width="220" height="280"></canvas><b>' + d.name + '</b>' + (SHOW_DESC ? '<small>' + d.title + '<br>' + d.desc + '</small>' : '') +
       (SHOW_STATS ? '<div class="stat"><span>Speed</span><i><em style="width:' + Math.round(d.speed / 4.2 * 100) + '%"></em></i></div>' +
       '<div class="stat"><span>Power</span><i><em style="width:' + Math.round(d.power / 1.25 * 100) + '%"></em></i></div>' : '');
     const pc = b.querySelector('canvas').getContext('2d');
@@ -107,14 +109,21 @@ function openMoves() {
   // show() focuses the first button, now the top Back button; start on the fighter tabs instead, as before
   if (!document.body.classList.contains('touch')) $('mtabs').querySelector('.cur').focus();
 }
+// which fighters' tabs the move list shows: from the title menu all of them; during a fight (pause menu) only the one
+// you're playing (Rick 2026-11-23), or both picked fighters in 2 players on one keyboard
+function movesFighters() {
+  if (movesFrom !== 'pause') return FIGHTERS.map((d, i) => i);
+  if (G.mode === '2p') return [...new Set(G.picks)];
+  return [G.picks[G.mode === 'online' ? NET.side : 0]];
+}
 function buildMoves() {
-  const tabs = $('mtabs');
+  const tabs = $('mtabs'), list = movesFighters();
   tabs.innerHTML = '';
-  FIGHTERS.forEach((d, i) => {
-    const b = document.createElement('button');
+  list.forEach((i, k) => {
+    const d = FIGHTERS[i], b = document.createElement('button');
     b.textContent = d.name; b.style.setProperty('--c', d.shirt);
     b.classList.toggle('cur', i === movesFighter);
-    b.onclick = () => { movesFighter = i; SFX_RAW.move(); buildMoves(); $('mtabs').children[i].focus(); };
+    b.onclick = () => { movesFighter = i; SFX_RAW.move(); buildMoves(); $('mtabs').children[k].focus(); };
     tabs.appendChild(b);
   });
   // Player 1 / Player 2 keys switch
@@ -130,22 +139,28 @@ function buildMoves() {
   const K = b => '<kbd>' + keyName(KEYMAP[movesPlayer][b][0]) + '</kbd>';      // the key this player uses for b
   const d = FIGHTERS[movesFighter], sp = d.special;
   const keysOf = btns => btns.map(b => b === 'fwdKick' ? '<b>→</b>+' + K('kick') : K(b)).join(' ');      // fwdKick = toward + kick
-  const row = (name, how, note) => '<p class="mv"><b>' + name + '</b><span>' + how + '</span>' + (note ? '<small>' + note + '</small>' : '') + '</p>';
+  // power = [how, note] of the move's empowered version (Rick 2026-11-23: shown on the same row, after the normal one)
+  const row = (name, how, note, power) => '<p class="mv"><b>' + name + '</b><span>' + how + '</span>' + (note ? '<small>' + note + '</small>' : '') +
+    (power ? '<small class="pw"><em>Empowered · 1 bar</em> ' + power[0] + ' &nbsp;' + power[1] + '</small>' : '') + '</p>';
   const seqHow = s => s.dirs.map(x => '<b>' + ARROW[x] + '</b>').join(' ') + ' + ' + K(s.btn);
   const spHow = seqHow(sp.seq);
   $('movesKeyHint').innerHTML = '<b>→</b> means toward your rival, <b>←</b> away. ' + K('punch') + ' punch, ' + K('kick') + ' kick.';
   const lvTag = l => ' <em class="lv ' + l + '">' + l + '</em>';
-  const lv = m => lvTag(levelOf(MOVES[m]));      // high / mid / low tag
-  const spLv = lvTag(sp.level || levelOf(MOVES.special));      // a special can have its own level (Vex's Smite: overhead)
+  const lv = m => lvTag(MOVES[m].cmdGrab ? 'grab' : levelOf(MOVES[m]));      // high / mid / low tag (command grab: GRAB)
+  // a special can have its own level (Vex's Smite: overhead); one that's a move with no hit (Juno's Smoke Step) has none
+  const spLv = sp.move ? (MOVES[sp.move].hit ? lv(sp.move) : '') : lvTag(sp.level || levelOf(MOVES.special));
   const strs = (STRINGS[d.id] || []).map(s => row(s.name, keysOf(s.btns), s.moves.map(m => (MOVE_NAMES[m] || m) + lv(m)).join(' → '))).join('');
   $('movelist').innerHTML =
     // (descriptions condensed, Rick 2026-11-22)
     // heading was "Name – title"; the tab already shows the name (Rick 2026-11-23)
-    '<div class="wide"><h3>Special moves</h3>' + row(sp.name, spHow, (sp.desc || 'Energy blast, short recharge') + spLv) +
+    '<div class="wide"><h3>Special moves</h3>' + row(sp.name, spHow, (sp.desc || 'Energy blast, short recharge') + spLv,
+      sp.powered && [sp.seq.dirs.map(x => '<b>' + ARROW[x] + '</b>').join(' ') + ' + ' + K('punch') + K('kick'),
+        MOVE_NAMES[sp.powered] + ': a stream of flame, 6 hits, must be blocked. Ends combos' + lv(sp.powered)]) +
     (d.extras || []).map(x => row(x.name, seqHow(x.seq), x.desc + lv(x.move))).join('') +
     (d.fwdPunch ? row(MOVE_NAMES[d.fwdPunch], '<b>→</b> + ' + K('punch'), 'Long poke. Open if it misses' + lv(d.fwdPunch)) : '') +
     (d.fwdKick ? row(MOVE_NAMES[d.fwdKick], '<b>→</b> + ' + K('kick'), 'Slower, longer poke. Starts a string' + lv(d.fwdKick)) : '') +
-    (d.backCharge ? row(MOVE_NAMES[d.backCharge], '<b>←</b> + hold ' + K('punch') + ', let go', 'Hold for more damage. Open while charging' + lv(d.backCharge)) : '') + '</div>' +
+    (d.backCharge ? row(MOVE_NAMES[d.backCharge], '<b>←</b> + hold ' + K('punch') + ', let go', 'Hold for more damage. Open while charging' + lv(d.backCharge),
+      ['while charging tap ' + K('punch') + ' twice, let go of <b>←</b>', 'More damage, takes one hit without stopping']) : '') + '</div>' +
     '<div><h3>Combo strings</h3>' + (strs || '<p>None yet</p>') +
     '<p class="hint">Each hit must land or be blocked to continue. <i>Launches</i> = juggle them in the air. Launching again only works in the corner, or by dashing in and catching them just before they land. Any hit can cancel into a special.</p></div>' +
     '<div><h3>Everyone</h3>' +
@@ -261,8 +276,8 @@ addEventListener('keydown', e => {
     return;
   }
   if (G.screen === 'moves') {
-    const n = FIGHTERS.length, dir = ['KeyA', 'ArrowLeft'].includes(e.code) ? -1 : ['KeyD', 'ArrowRight'].includes(e.code) ? 1 : 0;
-    if (dir) { e.preventDefault(); $('mtabs').children[(movesFighter + dir + n) % n].click(); return; }
+    const list = movesFighters(), n = list.length, dir = ['KeyA', 'ArrowLeft'].includes(e.code) ? -1 : ['KeyD', 'ArrowRight'].includes(e.code) ? 1 : 0;
+    if (dir) { e.preventDefault(); if (n > 1) $('mtabs').children[(list.indexOf(movesFighter) + dir + n) % n].click(); return; }
     if (e.code === 'Escape') { e.preventDefault(); return show(movesFrom); }
   }
   if (G.screen === 'combos' && e.code === 'Escape') { e.preventDefault(); return show('game'); }

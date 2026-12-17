@@ -28,7 +28,8 @@ const FIGHTERS = [
    fwdPunch: 'lungePunch',  // toward + punch = this move instead of the jab (Rick 2026-11-21); others: still the jab
    fwdKick: 'lungeKick',    // toward + kick = this move instead of the front kick; it can start a string ('fwdKick')
    backCharge: 'furnaceFist',      // back + HOLD punch = charge this move, let go to swing (a quick tap = jab)
-   special: {name: 'Ember Shot', type: 'flame', color: '#ffb030', speed: 9, dmg: 9, seq: DOWN_FWD_PUNCH},
+   // powered: the empowered version (same motion + punch and kick together, 1 bar; tryPowerSpecial in fight.js)
+   special: {name: 'Ember Shot', type: 'flame', color: '#ffb030', speed: 9, dmg: 9, seq: DOWN_FWD_PUNCH, powered: 'emberStream'},
    // extra special moves (Rick 2026-11-21): done by a sequence like the blast, but each is a move in MOVES
    extras: [{name: 'Fiery Rush', move: 'fieryRush', seq: {dirs: ['down', 'fwd'], btn: 'kick'},
      desc: 'Burning rush forward. Knocks down'},
@@ -42,7 +43,11 @@ const FIGHTERS = [
     {name: 'Flaming Flurry', move: 'flamingFlurry', seq: {dirs: ['back', 'fwd'], btn: 'punch'},
      desc: 'Fast burning punches, last pushes back. Ends combos'}]},
   {id: 'vex', name: 'Vex', title: 'Storm caller', desc: 'Slow, heavy energy blast.',
-   shirt: '#7b4bd6', pants: '#1e1630', skin: '#c98d6a', hair: 'long', hairCol: '#e8e0ff', band: '#c7ff5a', glove: '#3a2466',
+   // own look (Rick 2026-11-24, "redesign", like Kade's): hair 'hood' = pointed storm hood (hairCol) with a lime trim and
+   // a glowing eye instead of hair + headband; coat = long coat tails to the knees with a lime hem (drawCoat);
+   // chestBolt = lightning zigzag printed down the chest (drawChestBolt). Was: purple shirt, long white hair.
+   shirt: '#5a34b0', pants: '#1e1630', skin: '#c98d6a', hair: 'hood', hairCol: '#3a2370', band: '#c7ff5a', glove: '#3a2466',
+   coat: '#3a2370', chestBolt: true,
    // power 1.0 -> 0.85 (Rick 2026-11-23): the zoner's weakness is close-range damage. Strings, normals, throws and his
    // melee specials do 15% less; Smite / Ground Pulse are blasts, which ignore power, so his zoning is unchanged.
    speed: 3.1, power: 0.85, jump: 17.5,
@@ -73,16 +78,37 @@ const FIGHTERS = [
   {id: 'rook', name: 'Rook', title: 'Mountain wrestler', desc: 'Slow, but hits hardest.',
    shirt: '#6b5a48', pants: '#3a3027', skin: '#8a5a3c', hair: 'bald', hairCol: '#1b120c', band: '#d9a441', glove: '#d9a441',
    speed: 2.7, power: 1.22, jump: 17,
-   special: {name: 'Rock Toss', type: 'rock', color: '#b7a38a', speed: 8, dmg: 10, seq: DOWN_FWD_PUNCH}},
+   // slowNormals (Rick 2026-11-24: "weaker normals than Kade in speed, damage is fine"): every normal attack (jab,
+   // kicks, uppercut, sweep, air attacks, string hits; not specials or throws) starts this many frames later
+   slowNormals: 2,
+   // Quake Stomp (Rick 2026-11-24, replaces his Rock Toss blast): down, forward + punch = lifts his knee high and
+   // stamps the floor; a short quake along the ground in front of him (and a little behind) knocks them down.
+   // A move of its own (special.move, like Juno's Smoke Step), not a blast. The old 'rock' drawing is unused now.
+   special: {name: 'Quake Stomp', type: 'stomp', move: 'quakeStomp', color: '#b7a38a', seq: DOWN_FWD_PUNCH,
+     desc: 'Stamps the floor: a quake knocks down anyone close. Low, jump over it'},
+   // Avalanche Suplex (Rick 2026-11-23, the grappler's command grab): down, back + punch. Grabs (even a crouching or
+   // blocking rival), lifts them and arches back, driving them into the floor behind him. Can't be broken.
+   extras: [{name: 'Avalanche Suplex', move: 'suplexGrab', seq: {dirs: ['down', 'back'], btn: 'punch'},
+     desc: 'Grab up close, suplex them behind you. Beats blocking and crouching, can\'t be broken'}]},
   {id: 'juno', name: 'Juno', title: 'Swift kicker', desc: 'Fast and light.',
-   shirt: '#1fb5a3', pants: '#123a40', skin: '#f1c7a3', hair: 'tail', hairCol: '#ff6fa8', band: '#ff6fa8', glove: '#0e5f58',
+   // own look (Rick 2026-11-25: "shifty look, a crop top, a hooded face, athletic shorts"): hair 'hoodie' = the
+   // cropped hoodie's hood up (shirt colour) with her pink ponytail out the back, a mask (glove colour) over nose and
+   // mouth, and narrow eyes that dart side to side (drawHead); cropTop = bare midriff below the hoodie; shorts = shorts
+   // to mid-thigh, bare legs below (drawFighter). Was: teal shirt, long trousers, pink ponytail and headband.
+   shirt: '#1fb5a3', pants: '#123a40', skin: '#f1c7a3', hair: 'hoodie', hairCol: '#ff6fa8', band: '#ff6fa8', glove: '#0e5f58',
+   cropTop: true, shorts: true,
    speed: 4.1, power: 0.88, jump: 19,
-   special: {name: 'Tide Ring', type: 'ring', color: '#7ff4ff', speed: 11, dmg: 7, seq: DOWN_FWD_PUNCH}},
+   // Smoke Step (Rick 2026-11-23, replaces her Tide Ring blast): down, forward + punch = she vanishes in a burst of
+   // colourful smoke and reappears behind the rival (special.move: a move of its own instead of a blast; MOVES.teleport)
+   special: {name: 'Smoke Step', type: 'teleport', move: 'teleport', color: '#7ff4ff', seq: DOWN_FWD_PUNCH,
+     desc: 'Vanishes in a puff of smoke and reappears behind them'}},
 ];
 // special.seq = the input sequence that fires the special, e.g. {dirs: ['down', 'fwd'], btn: 'punch'}
 // (directions: 'up', 'down', 'fwd' = toward the rival, 'back' = away; btn: 'punch' or 'kick'). null = no sequence yet.
-// The directions must all be pointed within SEQ_WINDOW frames before the button is pressed.
-const SEQ_WINDOW = 24;
+// The directions must all be pointed within SEQ_WINDOW frames before the button is pressed (24 -> 30, Rick 2026-11-23:
+// easier specials). SPECIAL_LATE: a button pressed up to this many frames before the motion's last direction still
+// counts: the uppercut / sweep it started turns into the special (pressing punch a hair early while still holding down).
+const SEQ_WINDOW = 30, SPECIAL_LATE = 4;
 
 // ===== Moves (frames at 60 per second; hit box relative to the feet, facing right) =====
 const MOVES = {
@@ -120,6 +146,23 @@ const MOVES = {
   // (states 'throwing' / 'held', THROW timings in fight.js). Missing it leaves you open (recovery).
   // Can't be blocked, but it's high (crouching ducks it), and the rival can break it (tech) with punch + kick.
   throw:    {startup: 4, active: 3, recovery: 24, dmg: 12, throw: true, heavy: true, level: 'high', hit: {x: 0, y: -140, w: 54, h: 120}},
+  // Juno's Smoke Step (teleport, Rick 2026-11-23): smoke bursts round her and she fades out (frames 0-TELE_GONE, can't
+  // be hit from then), at frame startup she reappears TELE_BEHIND px on the rival's other side, facing them, in a 2nd
+  // burst, then recovery (can be hit again). updateFighter does the move; fighterAlpha (draw.js) fades her.
+  // (startup 16 -> 20 with the smoke bomb throw first, Rick 2026-11-23: same time hidden as before)
+  teleport: {startup: 20, active: 1, recovery: 16, teleport: true},
+  // Rook's Avalanche Suplex (command grab, Rick 2026-11-23): a throw (unblockable) that is mid, so crouching doesn't
+  // duck it, and cmdGrab = can't be broken (no tech). Slow to come out and a long whiff, so it's a guess, not free.
+  // grabStyle 'suplex' = the throw animation (throwGrip / heldRot in fight.js, poses suplex*). dmg x power (1.22).
+  // startup 7 -> 12 (Rick 2026-11-24: "longer startup")
+  suplexGrab: {startup: 12, active: 4, recovery: 40, dmg: 18, throw: true, cmdGrab: true, grabStyle: 'suplex', heavy: true,
+    level: 'mid', close: true, basePose: 'idle', hit: {x: 0, y: -140, w: 62, h: 130}},
+  // Rook's Quake Stomp (Rick 2026-11-24): knee up (stompPose in draw.js), stamp on frame startup. The quake is a floor
+  // level hit box from 40 px behind him to 150 px in front; it hits anyone standing on the floor there (full-height
+  // hurtbox for ground lows) but not a jumper. Low = only a crouching block stops it. Slow, long recovery and
+  // BLOCK_PUNISH, so a whiff or a crouch-block gets punished. close = the computer uses it only up close.
+  quakeStomp: {startup: 16, active: 5, recovery: 28, dmg: 10, knockdown: true, launch: -7, kb: 2, heavy: true, stomp: true,
+    level: 'low', close: true, hit: {x: -40, y: -36, w: 190, h: 36}},
   special:  {startup: 12, active: 1, recovery: 26, projectile: true, level: 'high'},
   // follow-up hits, only reachable inside a combo string (see STRINGS). lunge = steps forward this fast during startup.
   cross:      {startup: 4, active: 5, recovery: 15, dmg: 6,  hitstun: 28, blockstun: 18, push: 2, poke: true, lunge: 3, level: 'high', hit: {x: 26, y: -128, w: 56, h: 22}},
@@ -150,8 +193,13 @@ const MOVES = {
   // dmg 3 -> 2.5, last hit kb 5 -> 14 / launch -6 -> -8 (a juggled rival flies far back), ground push 10 -> 16.
   // Block unchanged (blockstun 17, blockPush 11). Then (Rick 2026-11-23, "knockback decrease moderately"):
   // kb 14 -> 10, launch -8 -> -7, ground push 16 -> 13.
-  flamingFlurry: {startup: 6, active: 15, recovery: 16, dmg: 2.5, hits: 4, hitEvery: 4, rush: 2.5, hitstun: 18, push: 13,
-    blockstun: 17, blockPush: 11, ender: true, stringEnder: true, launch: -7, kb: 10, fistFire: true, flurry: true, close: true, heavy: true,
+  // Then (Rick 2026-11-23, "move more forward, clearer that he punches with both arms"): rush 2.5 -> 5, and a beat
+  // slower so each punch shows: hitEvery 4 -> 5, active 15 -> 19 (still 4 hits).
+  // (the faster rush ends closer, so blockPush 11 -> 15, blockstun 17 -> 18, hitstun 18 -> 19 keep it as before:
+  // about -2, out of the blocker's jab range)
+  // Then (Rick, same day, "longer active, more time between punches"): hitEvery 5 -> 7, active 19 -> 25.
+  flamingFlurry: {startup: 6, active: 25, recovery: 16, dmg: 2.5, hits: 4, hitEvery: 7, rush: 5, hitstun: 19, push: 13,
+    blockstun: 18, blockPush: 15, ender: true, stringEnder: true, launch: -7, kb: 10, fistFire: true, flurry: true, close: true, heavy: true,
     hit: {x: 18, y: -142, w: 70, h: 44}},
   // Vex's Ground Pulse (Rick 2026-11-23): fist raised (wind), then slammed into the floor; on frame `startup` the pulse
   // is sent (M.pulse, spawnPulse). No hit box of its own. level only labels it (move list, auto-block): the pulse is low.
@@ -163,7 +211,8 @@ const MOVES = {
   // hang 12 + launch -12 -> -13.5 (Rick 2026-11-23: "hold the opponent and launch for longer", so follow-ups are easier)
   // startup 6 -> 9 (Rick, same day): the trade-off for the easier juggles
   skyBolt:     {startup: 9, active: 6, recovery: 22, dmg: 7, juggle: true, antiAir: true, extend: true, launch: -13.5, hang: 12, kb: 0.6, heavy: true,
-    level: 'high', zap: true, bolts: true, wind: 'crouch', hit: {x: -30, y: -250, w: 92, h: 130}},
+    // aimed up and forward (Rick 2026-11-23: "more forward and diagonal instead of straight up"; hit box was x -30..62)
+    level: 'high', zap: true, bolts: true, wind: 'crouch', hit: {x: 10, y: -260, w: 100, h: 140}},
   // Vex's Static Orb (Rick 2026-11-23): gathers the orb in cupped hands (wind), then pushes one hand out to leave it
   // floating in front of him on frame `startup` (M.trap, spawnTrap). No hit box of its own.
   staticOrb:   {startup: 12, active: 2, recovery: 20, trap: true, zap: true, wind: 'shockWind'},
@@ -187,13 +236,24 @@ const MOVES = {
   // Kade's Blaze Wheel (special, back, forward + kick since 2026-11-22; first down, back + kick, Rick 2026-11-21): hops up and spins spinN times while gliding
   // forward (rush), burning leg out; up to `hits` hits, hitEvery frames apart, only the last knocks down. Mid
   // (Rick 2026-11-22; was high): blocked standing or crouching, and it reaches crouchers. Punishable on block (BLOCK_PUNISH).
+  // Kade's Ember Stream (empowered Ember Shot, Rick 2026-11-23): a long stream of blue flame from his fists, 6 hits
+  // every 5 frames. Mid (crouching doesn't duck it; tall enough to catch a jumper), so it has to be blocked. Ends combos:
+  // the early hits carry a juggled rival along (multi-hit 'carry'), the last one knocks down (ender).
+  emberStream: {startup: 10, active: 30, recovery: 22, dmg: 3, hits: 6, hitEvery: 5, knockdown: true, launch: -6, kb: 5,
+    ender: true, stream: true, heavy: true, hitstun: 20, blockstun: 18, blockPush: 10, wind: 'shockWind',
+    hit: {x: 50, y: -180, w: 960, h: 120}},      // (w 220 -> 960, Rick 2026-11-23: covers the whole arena)
   blazeWheel: {startup: 10, active: 24, recovery: 18, dmg: 5, knockdown: true, launch: -7, kb: 5, rush: 6, hits: 3, hitEvery: 8,
     spinN: 3, fire: true, fireY: 108, heavy: true, wind: 'crouch', hit: {x: 8, y: -134, w: 84, h: 52}},      // mid since 2026-11-22 (Rick; was high)
   // Kade's Furnace Fist (Rick 2026-11-21): back + hold punch charges (state 'charging', CHARGE_* in fight.js), letting
   // go swings this. f.charge 0..1 adds dmgCharge damage and kbCharge knockback. Can be hit all through the charge and
   // the long recovery, but a block shoves the rival far away (blockPush), so it's hard to punish when blocked.
-  furnaceFist: {startup: 6, active: 4, recovery: 34, dmg: 12, dmgCharge: 12, knockdown: true, launch: -6, kb: 8, kbCharge: 6,
-    blockstun: 20, blockPush: 22, lunge: 7, heavy: true, basePose: 'furnaceWind', heat: true, hit: {x: 44, y: -128, w: 68, h: 30}},
+  // startup 6 -> 10 (Rick 2026-11-23: "start up too fast")
+  furnaceFist: {startup: 10, active: 4, recovery: 34, dmg: 12, dmgCharge: 12, knockdown: true, launch: -6, kb: 8, kbCharge: 6,
+    // (lunge 7 -> 4.2 with the longer startup: same ~42 px step; lungeCharge 6 = the step grows with the charge,
+    // Rick 2026-11-23: about 42 px uncharged up to about 100 px at full charge)
+    // (dmgPower: extra damage when empowered with a bar of meter, Rick 2026-11-23; see EMPOWER_* in fight.js)
+    dmgPower: 8,
+    blockstun: 20, blockPush: 22, lunge: 4.2, lungeCharge: 6, heavy: true, basePose: 'furnaceWind', heat: true, hit: {x: 44, y: -128, w: 68, h: 30}},
   // axe kick (end of Ashfall): leg swung up over their head, then chopped down onto it. Overhead (Rick 2026-11-21):
   // hits crouching fighters and goes through a crouching block; only a standing block stops it. Knocks down.
   axeKick:    {startup: 12, active: 4, recovery: 26, dmg: 11, knockdown: true, launch: -5, kb: 4, lunge: 2, heavy: true, level: 'overhead', wind: 'axeUp', hit: {x: 22, y: -172, w: 70, h: 92}},
@@ -203,7 +263,7 @@ const MOVES = {
 // so the defender has time to hit back. Combo finishers, launchers and specials. A blocked one also can't be
 // special-cancelled to escape. (Throws can't be blocked; the energy blast is thrown from far away.)
 const BLOCK_PUNISH = {hook: 12, backfist: 12, roundhouse: 14, hammer: 14, riser: 18, skyKick: 18, fieryRush: 12, blazeWheel: 14,
-  axeKick: 14, cinderSlide: 14, updraftRiser: 34, skyBolt: 16};
+  axeKick: 14, cinderSlide: 14, updraftRiser: 34, skyBolt: 16, quakeStomp: 16};
 // Combo strings: press these buttons one after another; each press after the first is only taken while the
 // previous hit connects (hits or is blocked), and turns into that string's next move instead of a plain punch/kick.
 // btns[0] is a normal standing punch or kick (moves[0] = 'punch' / 'kick'), or 'fwdKick' = toward + kick
@@ -236,8 +296,12 @@ const STRINGS = {
 const MOVE_NAMES = {punch: 'Jab', kick: 'Front kick', cross: 'Cross', lowKick: 'Low kick', knee: 'Knee',
   hook: 'Hook', backfist: 'Spinning backfist', roundhouse: 'Roundhouse (knocks down)', hammer: 'Hammer fist (knocks down)',
   riser: 'Rising uppercut (launches)', skyKick: 'Sky kick (launches)', fieryRush: 'Fiery Rush', lungePunch: 'Lunge punch', blazeWheel: 'Blaze Wheel', cinderSlide: 'Cinder Slide', lungeKick: 'Lunge kick', furnaceFist: 'Furnace Fist',
-  axeKick: 'Axe kick (knocks down)', groundPulse: 'Ground Pulse', shockwave: 'Shockwave', skyBolt: 'Sky Bolt (launches)', staticOrb: 'Static Orb', flamingFlurry: 'Flaming Flurry', updraftKick: 'Low kick', updraftRiser: 'Rising uppercut (launches)'};
+  axeKick: 'Axe kick (knocks down)', groundPulse: 'Ground Pulse', shockwave: 'Shockwave', skyBolt: 'Sky Bolt (launches)', staticOrb: 'Static Orb', flamingFlurry: 'Flaming Flurry', emberStream: 'Ember Stream', suplexGrab: 'Avalanche Suplex', teleport: 'Smoke Step', quakeStomp: 'Quake Stomp', updraftKick: 'Low kick', updraftRiser: 'Rising uppercut (launches)'};
 const SPECIAL_WAIT = 80;
+// Power meter (Rick 2026-11-23; used by the Empowered Furnace Fist, EMPOWER_* in fight.js): METER_BARS bars of METER_BAR points.
+// Fills by fighting: your hit lands / gets blocked, or you get hit / block. Whiffs give nothing. Kept between rounds.
+const METER_BAR = 100, METER_BARS = 3, METER_MAX = METER_BAR * METER_BARS;
+const METER_GAIN = {hit: 8, blocked: 4, hurt: 5, block: 2};
 // attack level: 'high', 'mid', 'low' or 'overhead' (energy blasts are high). Overhead = the opposite of low:
 // it reaches crouching fighters (like a mid) but only a standing block stops it.
 const levelOf = M => M.level || 'mid';
@@ -270,6 +334,23 @@ const P = {
   draped:     {hip: [0, -72], neck: [22, -117], head: [31, -135], hF: [70, -112], hB: [64, -106], fF: [68, -42], fB: [60, -36]},
   // long-armed grab (fighters with throwReach, Kade; Rick 2026-11-22): leaning in, both arms stretched right out
   throwFar: {hip: [10, -70], neck: [26, -120], head: [32, -138], hF: [80, -124], hB: [74, -110], fF: [38, 0], fB: [-24, 0]},
+  // Juno's Smoke Step: ducks low with her arms crossed as she vanishes, and is back in it as she reappears behind them
+  // smoke bomb: front hand pulled up by her ear, then flung down at the floor just in front of her feet
+  bombWind:   {hip: [-4, -72], neck: [-6, -124], head: [-8, -142], hF: [-4, -150], hB: [16, -106], fF: [24, 0], fB: [-24, 0]},
+  bombThrow:  {hip: [2, -66], neck: [12, -116], head: [15, -133], hF: [44, -70], hB: [10, -104], fF: [28, 0], fB: [-26, 0]},
+  teleport:   {hip: [-2, -58], neck: [6, -104], head: [9, -121], hF: [22, -96], hB: [18, -100], fF: [28, 0], fB: [-30, 0]},
+  // Rook's Avalanche Suplex, like a real suplex (Rick 2026-11-23): shoots in low with both arms out (suplexGrab = the
+  // grab move's own pose), stays low wrapped round their waist (suplexHug), pops up driving the hips forward
+  // (suplexLift), then dives backward onto the floor, head and shoulders down behind him (suplexDive), and gets back up
+  // (hands are put on the grip by poseFor while they're held)
+  suplexGrab: {hip: [10, -50], neck: [32, -92], head: [40, -106], hF: [62, -72], hB: [56, -66], fF: [42, 0], fB: [-30, 0]},
+  suplexHug:  {hip: [6, -52], neck: [24, -98], head: [32, -112], hF: [36, -72], hB: [30, -66], fF: [38, 0], fB: [-30, 0]},
+  suplexLift: {hip: [16, -66], neck: [6, -118], head: [2, -136], hF: [28, -98], hB: [22, -92], fF: [34, 0], fB: [-20, 0]},
+  suplexDive: {hip: [8, -34], neck: [-36, -46], head: [-56, -30], hF: [-62, -70], hB: [-56, -64], fF: [42, 0], fB: [26, 0]},
+  // Rook's Quake Stomp: front knee pulled up to the chest, leaning back a little, arms out for balance (stompUp), then
+  // stamped down in a wide low stance, both fists swung down by his sides (quakeStomp)
+  stompUp:    {hip: [-4, -78], neck: [-10, -130], head: [-13, -149], hF: [34, -128], hB: [-30, -122], fF: [30, -62], fB: [-14, 0]},
+  quakeStomp: {hip: [6, -50], neck: [20, -100], head: [26, -117], hF: [42, -46], hB: [-6, -50], fF: [44, 0], fB: [-34, 0]},
   // throw animation (attacker): lift the rival up, then heave them forward (throwToss) or swing them over the head (throwBack)
   throwLift:  {hip: [0, -70], neck: [-4, -122], head: [-6, -141], hF: [30, -168], hB: [22, -162], fF: [24, 0], fB: [-26, 0]},
   throwToss:  {hip: [10, -68], neck: [30, -114], head: [37, -129], hF: [74, -100], hB: [68, -92], fF: [36, 0], fB: [-22, 0]},
@@ -302,18 +383,23 @@ const P = {
   // Vex's Ground Pulse: fist raised high, then crouched down with the fist slammed onto the floor in front
   pulseWind:   {hip: [-2, -72], neck: [-4, -124], head: [-7, -142], hF: [16, -170], hB: [20, -108], fF: [24, 0], fB: [-26, 0]},
   groundPulse: {hip: [6, -44], neck: [28, -90], head: [36, -105], hF: [52, -4], hB: [12, -66], fF: [34, 0], fB: [-30, 0]},
-  // Kade's Flaming Flurry: front fist out / back fist out, swapped every 2 frames while it's active
+  // Kade's Flaming Flurry: each punch snaps out from flurryGuard (both fists pulled in) and back, alternating
+  // front fist (flurryA) and back fist (flurryB). Rick 2026-11-23: arms fully stretched out (the arm is 60 long), almost
+  // the same height (−124 / −120), the other fist pulled right back to the chest so the alternating shows.
   flamingFlurry: {hip: [2, -72], neck: [12, -122], head: [16, -140], hF: [40, -118], hB: [30, -112], fF: [30, 0], fB: [-24, 0]},
-  flurryA:   {hip: [4, -72], neck: [16, -122], head: [20, -140], hF: [76, -124], hB: [24, -112], fF: [32, 0], fB: [-22, 0]},
-  flurryB:   {hip: [4, -72], neck: [16, -122], head: [20, -140], hF: [30, -114], hB: [72, -120], fF: [32, 0], fB: [-22, 0]},
+  flurryGuard: {hip: [6, -72], neck: [20, -121], head: [25, -139], hF: [22, -126], hB: [8, -116], fF: [32, 0], fB: [-22, 0]},
+  flurryA:   {hip: [8, -72], neck: [26, -120], head: [32, -137], hF: [86, -124], hB: [2, -114], fF: [32, 0], fB: [-22, 0]},
+  flurryB:   {hip: [8, -72], neck: [24, -120], head: [30, -137], hF: [6, -120], hB: [84, -120], fF: [32, 0], fB: [-22, 0]},
   // Vex's Static Orb: front hand pushed out, palm forward, releasing the orb
   staticOrb: {hip: [4, -72], neck: [12, -123], head: [15, -141], hF: [66, -112], hB: [18, -104], fF: [30, 0], fB: [-26, 0]},
   // Vex's Sky Bolt: both hands thrown straight up (the bolts shoot out of them)
-  skyBolt:   {hip: [0, -76], neck: [2, -128], head: [4, -147], hF: [14, -178], hB: [-6, -174], fF: [24, 0], fB: [-24, 0]},
+  skyBolt:   {hip: [2, -76], neck: [10, -127], head: [15, -145], hF: [50, -166], hB: [38, -158], fF: [26, 0], fB: [-24, 0]},
   // Vex's Shockwave (Rick 2026-11-23): fists brought together in front of the chest forming an electric ball (wind),
   // then both pushed forward together, driving the shockwave out of the ball into the rival
   shockWind: {hip: [-4, -70], neck: [-4, -121], head: [-7, -139], hF: [26, -106], hB: [20, -100], fF: [22, 0], fB: [-28, 0]},
   shockwave: {hip: [6, -70], neck: [18, -120], head: [22, -138], hF: [70, -114], hB: [64, -106], fF: [34, 0], fB: [-28, 0]},
+  // Kade's Ember Stream: braced wide, both fists pushed out together, the flame pours from them
+  emberStream: {hip: [0, -66], neck: [14, -116], head: [17, -134], hF: [66, -120], hB: [60, -112], fF: [38, 0], fB: [-34, 0]},
   smiteDown: {hip: [6, -70], neck: [20, -119], head: [26, -136], hF: [72, -94], hB: [8, -106], fF: [32, 0], fB: [-24, 0]},
   dashf:    {hip: [2, -64], neck: [20, -112], head: [27, -128], hF: [36, -100], hB: [26, -108], fF: [24, -10], fB: [-34, -4]},
   dashb:    {hip: [-2, -66], neck: [-12, -116], head: [-18, -133], hF: [20, -124], hB: [12, -116], fF: [30, -4], fB: [-20, -12]},

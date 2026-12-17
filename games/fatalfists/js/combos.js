@@ -36,7 +36,7 @@ const COMBOS = {
     // the rest is for players to figure out)
   ],
   rook: [
-    {name: 'Eruption → step in → Landslide', start: 90, script: 'K:10 P:8 P:30 walk:14 P:8 P:8 P:50',      // 6 hits, 39
+    {name: 'Eruption → step in → Landslide', start: 90, script: 'K:10 P:10 P:32 walk:14 P:10 P:10 P:50',      // 6 hits, 39 (retimed 2026-11-24 for Rook's slower normals)
      note: 'Eruption launches. Step in and catch them with Landslide on the way down. About 39 damage.'},
   ],
   juno: [
